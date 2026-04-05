@@ -1,0 +1,5 @@
+{
+  "name": "Liga Já",
+  "description": "Conectando você aos melhores prestadores de serviços locais em tempo real. Solicite eletricistas, canalizadores, mototáxis e muito mais.",
+  "requestFramePermissions": ["geolocation"]
+}

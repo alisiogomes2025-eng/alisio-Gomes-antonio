@@ -1,0 +1,177 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId} (Firebase Auth UID)
+    // Fields:
+    //   - uid: string (required, immutable)
+    //   - name: string (required, 1-100 chars)
+    //   - phone: string (required, 9-20 chars)
+    //   - role: string (required, enum: ['client', 'provider'])
+    //   - serviceType: string (optional, enum: ['eletricista', 'canalizador', 'mototaxi', 'tecnico', 'pintor'])
+    //   - isOnline: bool (optional)
+    //   - rating: number (optional, 0-5)
+    //   - ratingCount: number (optional, >= 0)
+    //   - createdAt: string (required, ISO 8601)
+    //
+    // Collection: serviceRequests
+    // Document ID: {requestId}
+    // Fields:
+    //   - clientId: string (required, immutable)
+    //   - providerId: string (optional, immutable once set)
+    //   - serviceType: string (required, enum)
+    //   - status: string (required, enum: ['pending', 'accepted', 'rejected', 'completed', 'cancelled'])
+    //   - location: map (required, {latitude: number, longitude: number})
+    //   - price: number (optional, > 0)
+    //   - createdAt: string (required, ISO 8601)
+    //   - acceptedAt: string (optional, ISO 8601)
+    //   - completedAt: string (optional, ISO 8601)
+    //
+    // Subcollection: serviceRequests/{requestId}/messages
+    // Document ID: {messageId}
+    // Fields:
+    //   - requestId: string (required, immutable)
+    //   - senderId: string (required, immutable)
+    //   - text: string (required, 1-1000 chars)
+    //   - createdAt: string (required, ISO 8601)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner(data) {
+      return isAuthenticated() && request.auth.uid == data.uid;
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidDateString(dateStr) {
+      return dateStr is string && dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*Z?$");
+    }
+
+    function hasOnlyAllowedFields(data, allowedFields) {
+      return data.keys().hasOnly(allowedFields);
+    }
+
+    function hasRequiredFields(data, requiredFields) {
+      return data.keys().hasAll(requiredFields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      let allowedFields = ['uid', 'name', 'phone', 'role', 'serviceType', 'isOnline', 'rating', 'ratingCount', 'createdAt', 'location'];
+      let requiredFields = ['uid', 'name', 'phone', 'role', 'createdAt'];
+      let validRoles = ['client', 'provider'];
+      let validServices = ['eletricista', 'canalizador', 'mototaxi', 'tecnico', 'pintor'];
+
+      return hasRequiredFields(data, requiredFields) &&
+             hasOnlyAllowedFields(data, allowedFields) &&
+             data.uid == request.auth.uid &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.phone is string && data.phone.size() >= 9 && data.phone.size() <= 20 &&
+             data.role in validRoles &&
+             (!('serviceType' in data) || data.serviceType in validServices) &&
+             (!('isOnline' in data) || data.isOnline is bool) &&
+             (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5)) &&
+             (!('ratingCount' in data) || (data.ratingCount is number && data.ratingCount >= 0)) &&
+             isValidDateString(data.createdAt);
+    }
+
+    function isValidServiceRequest(data) {
+      let allowedFields = ['clientId', 'providerId', 'serviceType', 'status', 'location', 'price', 'createdAt', 'acceptedAt', 'completedAt'];
+      let requiredFields = ['clientId', 'serviceType', 'status', 'location', 'createdAt'];
+      let validStatuses = ['pending', 'accepted', 'rejected', 'completed', 'cancelled'];
+      let validServices = ['eletricista', 'canalizador', 'mototaxi', 'tecnico', 'pintor'];
+
+      return hasRequiredFields(data, requiredFields) &&
+             hasOnlyAllowedFields(data, allowedFields) &&
+             data.clientId is string &&
+             data.serviceType in validServices &&
+             data.status in validStatuses &&
+             data.location is map &&
+             data.location.latitude is number &&
+             data.location.longitude is number &&
+             isValidDateString(data.createdAt) &&
+             (!('price' in data) || (data.price is number && data.price >= 0)) &&
+             (!('providerId' in data) || data.providerId is string);
+    }
+
+    function isValidMessage(data) {
+      let allowedFields = ['requestId', 'senderId', 'text', 'createdAt'];
+      let requiredFields = ['requestId', 'senderId', 'text', 'createdAt'];
+
+      return hasRequiredFields(data, requiredFields) &&
+             hasOnlyAllowedFields(data, allowedFields) &&
+             data.requestId is string &&
+             data.senderId == request.auth.uid &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+             isValidDateString(data.createdAt);
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      allow update: if isOwner(userId) && isValidUser(request.resource.data);
+    }
+
+    match /serviceRequests/{requestId} {
+      allow read: if isAuthenticated() && (
+        request.auth.uid == resource.data.clientId ||
+        request.auth.uid == resource.data.providerId ||
+        (resource.data.status == 'pending' && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'provider')
+      );
+      
+      allow create: if isAuthenticated() && 
+                    request.resource.data.clientId == request.auth.uid &&
+                    isValidServiceRequest(request.resource.data);
+      
+      allow update: if isAuthenticated() && (
+        // Client can cancel or complete (if accepted)
+        (request.auth.uid == resource.data.clientId && 
+         isValidServiceRequest(request.resource.data) &&
+         request.resource.data.clientId == resource.data.clientId &&
+         request.resource.data.serviceType == resource.data.serviceType) ||
+        
+        // Provider can accept or complete
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'provider' &&
+         isValidServiceRequest(request.resource.data) &&
+         request.resource.data.clientId == resource.data.clientId &&
+         (resource.data.status == 'pending' ? request.resource.data.status == 'accepted' : true))
+      );
+
+      match /messages/{messageId} {
+        allow read: if isAuthenticated() && (
+          request.auth.uid == get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.clientId ||
+          request.auth.uid == get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.providerId
+        );
+        allow create: if isAuthenticated() && (
+          request.auth.uid == get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.clientId ||
+          request.auth.uid == get(/databases/$(database)/documents/serviceRequests/$(requestId)).data.providerId
+        ) && isValidMessage(request.resource.data);
+      }
+    }
+  }
+}
